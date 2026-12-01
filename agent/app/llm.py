@@ -22,11 +22,15 @@ def modelo(temperature: float = 0):
                                ("MODEL_API_KEY", config.MODEL_API_KEY)] if not v]
     if faltando:
         raise ModeloNaoConfigurado(f"Preencha no .env: {', '.join(faltando)}")
+    extras = {}
+    # Os modelos Claude atuais recusam o parâmetro `temperature` (erro 400), então só o enviamos aos outros provedores.
+    if config.MODEL_PROVIDER != "anthropic":
+        extras["temperature"] = temperature
     return init_chat_model(
         config.MODEL_NAME,
         model_provider=config.MODEL_PROVIDER,
         api_key=config.MODEL_API_KEY,
-        temperature=temperature,
+        **extras,
     )
 
 

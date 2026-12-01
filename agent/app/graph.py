@@ -1,36 +1,51 @@
-"""🛠️ ALUNOS — o grafo do agente (LangGraph).
+"""O grafo do agente (LangGraph).
+
+    START → router ─┬─ faq             → END
+                    ├─ pedido_estoque  → END
+                    ├─ fora_de_escopo  → END
+                    ├─ humano   (extra)→ END
+                    └─ boleto   (extra)→ END
 
 O servidor (app/server.py) chama `responder(req)` a cada mensagem do chat.
-Seu trabalho: montar um grafo que recebe a mensagem, decide a rota e devolve um ChatResponse.
-
-Rotas que o roteador deve escolher (os nomes são o contrato com o front e com os testes):
-    "faq"             → dúvida de trocas, reclamações ou horários  → RAG na FAQ, citando a fonte
-    "pedido_estoque"  → pergunta de estoque ou status de pedido    → tools que chamam a API
-    "fora_de_escopo"  → qualquer outra coisa                       → recusa curta e educada
-    "humano"          → (extra) cliente mandou foto da peça        → encaminha a um atendente
-    "boleto"          → (extra) cliente mandou o PDF do boleto     → marca o pedido como pago
-
-Roteiro sugerido:
-    1. Defina o estado em app/state.py.
-    2. Escreva o system prompt em app/prompts/system.md.
-    3. Implemente o nó roteador (app/nodes/router.py).
-    4. Implemente um nó por rota (app/nodes/*.py).
-    5. Monte o grafo aqui: StateGraph(Estado), add_node, add_conditional_edges a partir do roteador, compile().
-    6. Em responder(): converta o ChatRequest em estado inicial, rode o grafo e converta o estado final em ChatResponse.
-
-Dicas:
-    from langgraph.graph import StateGraph, START, END
-    from app.llm import modelo          # modelo já configurado pelo .env
-    from app.schemas import ChatResponse
 """
+from functools import lru_cache
+
+from langgraph.graph import END, START, StateGraph
+
+from app.nodes.boleto import boleto
+from app.nodes.faq_rag import faq_rag
+from app.nodes.fora_de_escopo import fora_de_escopo
+from app.nodes.humano import humano
+from app.nodes.pedido_estoque import pedido_estoque
+from app.nodes.router import router
 from app.schemas import ChatRequest, ChatResponse
+from app.state import Estado
+
+NOS_DE_ROTA = {
+    "faq": faq_rag,
+    "pedido_estoque": pedido_estoque,
+    "fora_de_escopo": fora_de_escopo,
+    "humano": humano,
+    "boleto": boleto,
+}
 
 
+@lru_cache(maxsize=1)
 def construir_grafo():
-    # TODO: montar e compilar o StateGraph
-    raise NotImplementedError
+    g = StateGraph(Estado)
+    g.add_node("router", router)
+    for nome, no in NOS_DE_ROTA.items():
+        g.add_node(nome, no)
+        g.add_edge(nome, END)
+
+    g.add_edge(START, "router")
+    # o roteador grava estado["rota"]; o nome da rota é o nome do nó
+    g.add_conditional_edges("router", lambda estado: estado["rota"], {n: n for n in NOS_DE_ROTA})
+    return g.compile()
 
 
 def responder(req: ChatRequest) -> ChatResponse:
-    # TODO: rodar o grafo e devolver ChatResponse(resposta=..., fontes=[...], rota=...)
-    raise NotImplementedError
+    final = construir_grafo().invoke(
+        {"mensagem": req.mensagem, "historico": req.historico, "anexo": req.anexo}
+    )
+    return ChatResponse(resposta=final["resposta"], fontes=final.get("fontes", []), rota=final["rota"])
